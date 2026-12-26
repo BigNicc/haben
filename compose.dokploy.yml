@@ -1,0 +1,179 @@
+
+x-backup: &backup
+  build: { context: ./deploy/backup, dockerfile: Containerfile }
+  depends_on:
+    db:
+      condition: service_healthy
+  environment:
+    PGPASSWORD: ${DB_PASSWORD:?required}
+    RESTIC_REPOSITORY: ${RESTIC_REPOSITORY:-/backups}
+    RESTIC_PASSWORD: ${RESTIC_PASSWORD:?required}
+    STORAGE_ENCRYPTION_KEY: ${STORAGE_ENCRYPTION_KEY:?required}
+    BACKUP_HOST: ${BACKUP_HOST:-haben}
+    BACKUP_TIME: ${BACKUP_TIME:-03:15}
+    BACKUP_EXPORT: ${BACKUP_EXPORT:-false}
+    RESTORE_CHECK_DAYS: ${RESTORE_CHECK_DAYS:-7}
+    AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-}
+    AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-}
+    AWS_DEFAULT_REGION: ${AWS_DEFAULT_REGION:-}
+    RCLONE_CONFIG: ${RCLONE_CONFIG:-/var/lib/haben-backup/rclone.conf}
+
+services:
+  db:
+    build: { context: ./deploy/db, dockerfile: Containerfile }
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: haben
+      POSTGRES_DB: haben
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?required}
+    volumes:
+      - db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "haben"]
+      interval: 5s
+      retries: 20
+      start_period: 10m
+
+  init-role:
+    image: postgres:19
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      PGPASSWORD: ${DB_PASSWORD:?required}
+      APP_PASSWORD: ${APP_PASSWORD:?required}
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        psql -X -h db -U haben -d haben -v ON_ERROR_STOP=1 <<'SQL'
+        \getenv pw APP_PASSWORD
+        SELECT format('CREATE ROLE haben_app LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE PASSWORD %L', :'pw')
+        WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname='haben_app')
+        \gexec
+        SQL
+        PGPASSWORD="$APP_PASSWORD" psql -X -h db -U haben_app -d haben -c 'SELECT 1'
+  app:
+    build: { context: ., dockerfile: Containerfile }
+    ports:
+      - "127.0.0.1:18317:3000"
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+      init-role:
+        condition: service_completed_successfully
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      DATABASE_URL: postgres://haben_app:${APP_PASSWORD:?required}@db:5432/haben
+      MIGRATION_DATABASE_URL: postgres://haben:${DB_PASSWORD:?required}@db:5432/haben
+      OIDC_ONLY: ${OIDC_ONLY:-false}
+      OIDC_ISSUER: ${OIDC_ISSUER:-}
+      OIDC_CLIENT_ID: ${OIDC_CLIENT_ID:-}
+      OIDC_CLIENT_SECRET: ${OIDC_CLIENT_SECRET:-}
+      OIDC_SCOPES: ${OIDC_SCOPES:-}
+      OIDC_DISPLAY_NAME: ${OIDC_DISPLAY_NAME:-}
+      OIDC_GROUPS_CLAIM: ${OIDC_GROUPS_CLAIM:-groups}
+      OIDC_GROUP_INHABER: ${OIDC_GROUP_INHABER:-}
+      OIDC_GROUP_STEUERBERATUNG: ${OIDC_GROUP_STEUERBERATUNG:-}
+      OIDC_GROUP_VERTRIEB: ${OIDC_GROUP_VERTRIEB:-}
+      HABEN_FIRMENPORTAL_URL: ${HABEN_FIRMENPORTAL_URL:-}
+      HABEN_SETUP_CODE: ${HABEN_SETUP_CODE:?required}
+      BETTER_AUTH_URL: https://${DOMAIN:?DOMAIN fehlt in .env}
+      BETTER_AUTH_SECRET: ${AUTH_SECRET:?required}
+      HABEN_ENCRYPTION_KEY: ${ENCRYPTION_KEY:?required}
+      STORAGE_ENCRYPTION_KEY: ${STORAGE_ENCRYPTION_KEY:?required}
+      ERIC_HOME: ${ERIC_HOME:-}
+      ERIC_AUTO_INSTALL: ${ERIC_AUTO_INSTALL:-}
+      ERIC_SHA256: ${ERIC_SHA256:-}
+      ERIC_WORKER_COMMAND: ${ERIC_WORKER_COMMAND:-}
+      ELSTER_HERSTELLER_ID: ${ELSTER_HERSTELLER_ID:-}
+      HABEN_MAIL_SMTP_HOST: ${HABEN_MAIL_SMTP_HOST:-}
+      HABEN_MAIL_SMTP_PORT: ${HABEN_MAIL_SMTP_PORT:-}
+      HABEN_MAIL_SMTP_SECURE: ${HABEN_MAIL_SMTP_SECURE:-}
+      HABEN_MAIL_SMTP_USER: ${HABEN_MAIL_SMTP_USER:-}
+      HABEN_MAIL_SMTP_PASSWORD: ${HABEN_MAIL_SMTP_PASSWORD:-}
+      HABEN_MAIL_SMTP_PASSWORD_FILE: ${HABEN_MAIL_SMTP_PASSWORD_FILE:+/run/secrets/haben-smtp}
+      HABEN_MAIL_FROM: ${HABEN_MAIL_FROM:-}
+      HABEN_MAIL_IMAP_HOST: ${HABEN_MAIL_IMAP_HOST:-}
+      HABEN_MAIL_IMAP_PORT: ${HABEN_MAIL_IMAP_PORT:-}
+      HABEN_MAIL_IMAP_SECURE: ${HABEN_MAIL_IMAP_SECURE:-}
+      HABEN_MAIL_IMAP_USER: ${HABEN_MAIL_IMAP_USER:-}
+      HABEN_MAIL_IMAP_PASSWORD: ${HABEN_MAIL_IMAP_PASSWORD:-}
+      HABEN_MAIL_IMAP_PASSWORD_FILE: ${HABEN_MAIL_IMAP_PASSWORD_FILE:+/run/secrets/haben-imap}
+      HABEN_MAIL_IMAP_FOLDER: ${HABEN_MAIL_IMAP_FOLDER:-}
+      HABEN_SYSTEM_MAIL_FROM: ${HABEN_SYSTEM_MAIL_FROM:-}
+      HABEN_SYSTEM_SMTP_URL: ${HABEN_SYSTEM_SMTP_URL:-}
+      HABEN_SYSTEM_SMTP_URL_FILE: ${HABEN_SYSTEM_SMTP_URL_FILE:-}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      EXTRACTION_PROVIDER: ${EXTRACTION_PROVIDER:-}
+      EXTRACTION_BASE_URL: ${EXTRACTION_BASE_URL:-}
+      EXTRACTION_MODEL: ${EXTRACTION_MODEL:-}
+      EXTRACTION_API_KEY: ${EXTRACTION_API_KEY:-}
+      EXTRACTION_TIMEOUT_SECONDS: ${EXTRACTION_TIMEOUT_SECONDS:-}
+      EXTRACTION_MAX_PAGES: ${EXTRACTION_MAX_PAGES:-}
+      EXTRACTION_INPUT: ${EXTRACTION_INPUT:-}
+      EXTRACTION_EXTRA_BODY: ${EXTRACTION_EXTRA_BODY:-}
+      LAYOUTS_MAX_COUNT: ${LAYOUTS_MAX_COUNT:-}
+      LAYOUTS_MAX_MB: ${LAYOUTS_MAX_MB:-}
+      LAYOUTS_PACKAGES_URL: ${LAYOUTS_PACKAGES_URL:-}
+      ENABLE_BANKING_APP_ID: ${ENABLE_BANKING_APP_ID:-}
+      ENABLE_BANKING_KEY_FILE: /run/secrets/enablebanking.pem
+      FINTS_PRODUKT_ID: ${FINTS_PRODUKT_ID:-}
+      HABEN_CSP: ${HABEN_CSP:-report-only}
+      FILE_CHECK_TIME: ${FILE_CHECK_TIME:-}
+      HABEN_AOT: ${HABEN_AOT:-}
+      HABEN_FIRMEN: ${HABEN_FIRMEN:-}
+      HABEN_BETREIBER_DIR: ${HABEN_BETREIBER_DIR:-}
+      HABEN_READONLY: ${HABEN_READONLY:-false}
+      HABEN_READONLY_HINWEIS: ${HABEN_READONLY_HINWEIS:-}
+      HABEN_BETREIBER_NAME: ${HABEN_BETREIBER_NAME:-}
+      HABEN_BETREIBER_SUPPORT_URL: ${HABEN_BETREIBER_SUPPORT_URL:-}
+      HABEN_BETREIBER_IMPRESSUM_URL: ${HABEN_BETREIBER_IMPRESSUM_URL:-}
+      HABEN_BETREIBER_DATENSCHUTZ_URL: ${HABEN_BETREIBER_DATENSCHUTZ_URL:-}
+    volumes:
+      - type: bind
+        source: ${HABEN_MAIL_SMTP_PASSWORD_FILE:-/dev/null}
+        target: /run/secrets/haben-smtp
+        read_only: true
+        bind: { create_host_path: false }
+      - type: bind
+        source: ${HABEN_MAIL_IMAP_PASSWORD_FILE:-/dev/null}
+        target: /run/secrets/haben-imap
+        read_only: true
+        bind: { create_host_path: false }
+      - belege:/var/lib/haben/belege
+      - backup-export:/run/haben-export
+      - eric-log:/var/lib/haben/eric-log
+      - eric:/var/lib/haben/eric
+
+  backup:
+    <<: *backup
+    restart: unless-stopped
+    volumes:
+      - belege:/belege:ro
+      - backup-export:/run/haben-export:ro
+      - backups:/backups
+    healthcheck:
+      test: ["CMD", "backup-gesund"]
+      interval: 5m
+
+  restore:
+    <<: *backup
+    profiles: [restore]
+    entrypoint: ["restore.sh"]
+    volumes:
+      - belege:/belege
+      - backups:/backups
+
+volumes:
+  db:
+  belege:
+  backup-export:
+  eric-log:
+  eric:
+  backups:
